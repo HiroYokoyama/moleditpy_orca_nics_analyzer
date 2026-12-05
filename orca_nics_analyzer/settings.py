@@ -50,6 +50,7 @@ DEFAULT_SETTINGS = {
     "icss_cut_axis": False,
     "icss_show_vector": False,
     "probe_spheres": True,
+    "probe_component": "zz",
     "probe_colormap": "seismic",
     "probe_opacity": 0.5,
     "probe_radius": 0.35,
