@@ -1,8 +1,8 @@
 """Probe table: every ghost centre with its NICS values, and 3D spheres.
 
 While the tab is on show, each probe can be drawn in the host's 3D view as a
-semi-transparent sphere coloured by its NICS value (colormap, opacity, radius
-and range adjustable).
+semi-transparent sphere coloured by its NICS value. One colour scale (component,
+colormap and range) colours both the spheres and the table's NICS cells.
 
 A model/view table rather than QTableWidget: a volume grid carries tens of
 thousands of probes, and one QTableWidgetItem per cell (x 12 columns) makes
@@ -43,9 +43,12 @@ from .tab_util import is_current_tab
 
 logger = logging.getLogger(__name__)
 
-#: Colour ramp endpoints for the NICS column background.
+#: Fallback ramp endpoints for the NICS cells when matplotlib is missing.
 _DIATROPIC = QColor(60, 110, 200)
 _PARATROPIC = QColor(200, 70, 60)
+
+#: Samples taken from a colormap for the table cells.
+_LUT_SIZE = 256
 
 #: Host-viewer actor name of the probe spheres.
 ACTOR_PROBE_SPHERES = "nics_probe_spheres"
@@ -58,14 +61,48 @@ MAX_SPHERES = 5000
 SORT_ROLE = Qt.ItemDataRole.UserRole
 
 
-def nics_brush(value, span):
-    """Blue for diatropic, red for paratropic, transparent near zero."""
-    if value is None or span <= 0:
+def colormap_lut(name):
+    """*name* sampled into QColors, or None when matplotlib cannot supply it."""
+    try:
+        from matplotlib import colormaps as mpl_colormaps
+
+        cmap = mpl_colormaps[name]
+    except (ImportError, KeyError):
+        try:
+            import matplotlib.pyplot as plt
+
+            cmap = plt.get_cmap(name)
+        except (ImportError, ValueError):
+            return None
+    colours = []
+    for i in range(_LUT_SIZE):
+        r, g, b, _ = cmap(i / (_LUT_SIZE - 1))
+        colours.append(QColor(round(r * 255), round(g * 255), round(b * 255)))
+    return colours
+
+
+def nics_colour(value, span, lut=None):
+    """The colour of *value* on the scale -span..+span, or None."""
+    if value is None or span <= 0 or not np.isfinite(value):
         return None
     frac = max(-1.0, min(1.0, float(value) / span))
+    if lut:
+        return lut[round((frac + 1.0) / 2.0 * (len(lut) - 1))]
+    # Without matplotlib: blue for diatropic, red for paratropic, pale near zero.
     base = _PARATROPIC if frac > 0 else _DIATROPIC
-    alpha = int(180 * abs(frac))
-    return QBrush(QColor(base.red(), base.green(), base.blue(), alpha))
+    return QColor(base.red(), base.green(), base.blue(), int(180 * abs(frac)))
+
+
+def text_brush(background):
+    """Black or white text, whichever reads on *background*."""
+    if background is None or background.alpha() < 128:
+        return None
+    luma = (
+        0.299 * background.red()
+        + 0.587 * background.green()
+        + 0.114 * background.blue()
+    )
+    return QBrush(QColor("black") if luma > 140 else QColor("white"))
 
 
 def _sort_key(value):
@@ -87,25 +124,30 @@ class ProbeTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._rows = []
         self._span = 0.0
+        self._lut = None
         self.colour = True
 
     def set_rows(self, rows):
         self.beginResetModel()
         self._rows = rows
-        values = [
-            r["nics_zz"] if r["nics_zz"] is not None else r["nics_iso"] for r in rows
-        ]
-        finite = [abs(v) for v in values if v is not None]
-        self._span = max(finite) if finite else 0.0
         self.endResetModel()
+
+    def set_scale(self, span, lut):
+        """Colour the NICS cells on -span..+span with *lut* (None: fallback)."""
+        self._span = float(span)
+        self._lut = lut
+        self._colours_changed()
 
     def set_colour(self, enabled):
         self.colour = bool(enabled)
+        self._colours_changed()
+
+    def _colours_changed(self):
         if self._rows:
             self.dataChanged.emit(
                 self.index(0, 0),
                 self.index(len(self._rows) - 1, len(self.KEYS) - 1),
-                [Qt.ItemDataRole.BackgroundRole],
+                [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ForegroundRole],
             )
 
     def rowCount(self, parent=None):
@@ -137,11 +179,14 @@ class ProbeTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.TextAlignmentRole and isinstance(value, float):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if (
-            role == Qt.ItemDataRole.BackgroundRole
+            role in (Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ForegroundRole)
             and self.colour
             and key in ("nics_iso", "nics_zz")
         ):
-            return nics_brush(value, self._span)
+            colour = nics_colour(value, self._span, self._lut)
+            if role == Qt.ItemDataRole.BackgroundRole:
+                return None if colour is None else QBrush(colour)
+            return text_brush(colour)
         return None
 
 
@@ -163,6 +208,10 @@ class ProbeTab(QWidget):
         self._plotter_getter = plotter_getter
         #: The range the user typed; the Auto span never overwrites it.
         self.manual_span = 10.0
+        #: Kept for outputs without tensors, which cannot show the choice.
+        self._saved_component = "zz"
+        self._lut = None
+        self._lut_name = None
         # No drawing until the dialog has the tab in place and the molecule
         # loaded; it calls draw_spheres itself then.
         self._ui_ready = False
@@ -207,7 +256,56 @@ class ProbeTab(QWidget):
         row.addWidget(save_btn)
         layout.addLayout(row)
 
+        layout.addLayout(self._build_scale_row())
         layout.addWidget(self._build_sphere_box())
+
+    def _build_scale_row(self):
+        """Component, colormap and range: shared by the table and the spheres."""
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Colour:"))
+        self.sphere_component_combo = QComboBox()
+        self.sphere_component_combo.addItem("NICS_zz", "zz")
+        self.sphere_component_combo.addItem("NICS(iso)", "iso")
+        if not self.field.has_tensors:
+            # Only the isotropic value exists; nothing to choose.
+            self.sphere_component_combo.setCurrentIndex(1)
+            self.sphere_component_combo.setEnabled(False)
+        self.sphere_component_combo.setToolTip(
+            "Which NICS value sets the colours of the spheres and the range."
+        )
+        self.sphere_component_combo.currentIndexChanged.connect(
+            self._on_component_changed
+        )
+        row.addWidget(self.sphere_component_combo)
+
+        row.addWidget(QLabel("Colormap:"))
+        self.sphere_cmap = QComboBox()
+        self.sphere_cmap.addItems(COLORMAPS)
+        if "seismic" in COLORMAPS:
+            self.sphere_cmap.setCurrentText("seismic")
+        self.sphere_cmap.currentTextChanged.connect(self._on_scale_changed)
+        row.addWidget(self.sphere_cmap)
+
+        row.addWidget(QLabel("Range \u00b1"))
+        self.sphere_range = QDoubleSpinBox()
+        self.sphere_range.setRange(0.01, 1000.0)
+        self.sphere_range.setDecimals(2)
+        self.sphere_range.setSingleStep(1.0)
+        self.sphere_range.setSuffix(" ppm")
+        self.sphere_range.setValue(self.manual_span)
+        self.sphere_range.setEnabled(False)
+        self.sphere_range.valueChanged.connect(self._on_sphere_range_changed)
+        row.addWidget(self.sphere_range)
+
+        self.sphere_auto_range = QCheckBox("Auto")
+        self.sphere_auto_range.setChecked(True)
+        self.sphere_auto_range.setToolTip(
+            "Colour range \u00b1 the largest |NICS| of the chosen component."
+        )
+        self.sphere_auto_range.toggled.connect(self._on_sphere_auto_toggled)
+        row.addWidget(self.sphere_auto_range)
+        row.addStretch(1)
+        return row
 
     def _build_sphere_box(self):
         box = QGroupBox("3D spheres")
@@ -217,18 +315,10 @@ class ProbeTab(QWidget):
         self.show_spheres.setChecked(True)
         self.show_spheres.setToolTip(
             "Draw a semi-transparent sphere at every probe in the 3D viewer, "
-            "coloured by its NICS value."
+            "coloured on the scale above."
         )
         self.show_spheres.toggled.connect(self._on_sphere_control_changed)
         row.addWidget(self.show_spheres)
-
-        row.addWidget(QLabel("Colormap:"))
-        self.sphere_cmap = QComboBox()
-        self.sphere_cmap.addItems(COLORMAPS)
-        if "seismic" in COLORMAPS:
-            self.sphere_cmap.setCurrentText("seismic")
-        self.sphere_cmap.currentTextChanged.connect(self._on_sphere_control_changed)
-        row.addWidget(self.sphere_cmap)
 
         row.addWidget(QLabel("Opacity:"))
         self.sphere_opacity = QSpinBox()
@@ -249,25 +339,6 @@ class ProbeTab(QWidget):
         self.sphere_radius.valueChanged.connect(self._on_sphere_control_changed)
         row.addWidget(self.sphere_radius)
 
-        row.addWidget(QLabel("Range \u00b1"))
-        self.sphere_range = QDoubleSpinBox()
-        self.sphere_range.setRange(0.01, 1000.0)
-        self.sphere_range.setDecimals(2)
-        self.sphere_range.setSingleStep(1.0)
-        self.sphere_range.setSuffix(" ppm")
-        self.sphere_range.setValue(self.manual_span)
-        self.sphere_range.setEnabled(False)
-        self.sphere_range.valueChanged.connect(self._on_sphere_range_changed)
-        row.addWidget(self.sphere_range)
-
-        self.sphere_auto_range = QCheckBox("Auto")
-        self.sphere_auto_range.setChecked(True)
-        self.sphere_auto_range.setToolTip(
-            "Colour range \u00b1 the largest |NICS| among the probes."
-        )
-        self.sphere_auto_range.toggled.connect(self._on_sphere_auto_toggled)
-        row.addWidget(self.sphere_auto_range)
-
         self.sphere_status = QLabel()
         self.sphere_status.setWordWrap(True)
         row.addWidget(self.sphere_status, 1)
@@ -283,7 +354,16 @@ class ProbeTab(QWidget):
         else:
             self.table.horizontalHeader().setDefaultSectionSize(90)
         self.info.setText(self._summary(rows))
+        self.update_table_scale()
         self.draw_spheres()
+
+    def update_table_scale(self):
+        """Give the table the spheres' colormap and range."""
+        name = self.sphere_cmap.currentText()
+        if self._lut_name != name:
+            self._lut = colormap_lut(name)
+            self._lut_name = name
+        self.model.set_scale(self.sphere_span(), self._lut)
 
     def cell_text(self, row, column):
         """The text shown at (*row*, *column*) of the table, as sorted on screen."""
@@ -307,8 +387,10 @@ class ProbeTab(QWidget):
 
     # -- 3D spheres --------------------------------------------------------
     def sphere_component(self):
-        """``"zz"`` when the output has shielding tensors, else ``"iso"``."""
-        return "zz" if self.field.has_tensors else "iso"
+        """The chosen component; ``"iso"`` whenever the output has no tensors."""
+        if not self.field.has_tensors:
+            return "iso"
+        return self.sphere_component_combo.currentData() or "zz"
 
     def sphere_values(self):
         """NICS value per probe for the sphere colours; missing ones are NaN."""
@@ -329,6 +411,7 @@ class ProbeTab(QWidget):
         """Set the sphere controls from saved preferences, without drawing."""
         controls = (
             self.show_spheres,
+            self.sphere_component_combo,
             self.sphere_cmap,
             self.sphere_opacity,
             self.sphere_radius,
@@ -339,6 +422,13 @@ class ProbeTab(QWidget):
             control.blockSignals(True)
         try:
             self.show_spheres.setChecked(bool(settings["probe_spheres"]))
+            self._saved_component = settings["probe_component"]
+            if self.field.has_tensors:
+                index = self.sphere_component_combo.findData(
+                    settings["probe_component"]
+                )
+                if index >= 0:
+                    self.sphere_component_combo.setCurrentIndex(index)
             if settings["probe_colormap"] in COLORMAPS:
                 self.sphere_cmap.setCurrentText(settings["probe_colormap"])
             self.sphere_opacity.setValue(round(settings["probe_opacity"] * 100))
@@ -349,10 +439,14 @@ class ProbeTab(QWidget):
         finally:
             for control in controls:
                 control.blockSignals(False)
+        self.update_table_scale()
 
     def settings_values(self):
         return {
             "probe_spheres": self.show_spheres.isChecked(),
+            "probe_component": self.sphere_component_combo.currentData()
+            if self.field.has_tensors
+            else self._saved_component,
             "probe_colormap": self.sphere_cmap.currentText(),
             "probe_opacity": self.sphere_opacity.value() / 100.0,
             "probe_radius": self.sphere_radius.value(),
@@ -370,11 +464,20 @@ class ProbeTab(QWidget):
 
     def _on_sphere_auto_toggled(self, _checked):
         self._sync_range_spin()
-        self.draw_spheres()
+        self._on_scale_changed()
 
     def _on_sphere_range_changed(self, value):
         if not self.sphere_auto_range.isChecked():
             self.manual_span = float(value)
+        self._on_scale_changed()
+
+    def _on_component_changed(self, *_):
+        if self.sphere_auto_range.isChecked():
+            self._sync_range_spin()
+        self._on_scale_changed()
+
+    def _on_scale_changed(self, *_):
+        self.update_table_scale()
         self.draw_spheres()
 
     def _on_sphere_control_changed(self, *_):

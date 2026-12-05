@@ -724,6 +724,103 @@ class TestProbeSpheres:
         assert not tab.sphere_auto_range.isChecked()
         assert tab.sphere_range.value() == pytest.approx(7.5)
 
+    def test_component_choice_colours_by_iso(
+        self, make_dialog, single_out, fake_plotter
+    ):
+        dialog = _on_probe_tab(make_dialog, single_out)
+        tab = dialog.probe_tab
+        assert tab.sphere_component() == "zz"
+        tab.sphere_component_combo.setCurrentIndex(
+            tab.sphere_component_combo.findData("iso")
+        )
+        call = _sphere_calls(fake_plotter)[-1]
+        iso = dialog.field.values("iso")
+        span = float(np.nanmax(np.abs(iso)))
+        assert call.kwargs["clim"] == pytest.approx((-span, span))
+        drawn = np.unique(np.asarray(call.args[0]["NICS"]))
+        assert np.allclose(np.sort(drawn), np.sort(np.unique(iso)))
+        assert tab.sphere_range.value() == pytest.approx(span)
+
+    def test_component_choice_is_remembered(self, make_dialog, single_out):
+        first = make_dialog(single_out)
+        combo = first.probe_tab.sphere_component_combo
+        combo.setCurrentIndex(combo.findData("iso"))
+        first._save_settings()
+        second = make_dialog(single_out)
+        assert second.probe_tab.sphere_component() == "iso"
+
+    def test_component_is_iso_and_fixed_without_tensors(self, single_out):
+        parser = NicsParser()
+        parser.load(single_out)
+        for entry in parser.data["shieldings"].values():
+            entry["tensor"] = None
+        parser.data["has_tensors"] = False
+        dialog = NicsAnalyzerDialog(parser, MagicMock())
+        try:
+            combo = dialog.probe_tab.sphere_component_combo
+            assert not combo.isEnabled()
+            assert dialog.probe_tab.sphere_component() == "iso"
+        finally:
+            dialog.close()
+
+    def test_scale_controls_sit_outside_the_sphere_box(self, make_dialog, single_out):
+        from PySide6.QtWidgets import QGroupBox
+
+        tab = make_dialog(single_out).probe_tab
+        box = tab.findChild(QGroupBox)
+        for control in (
+            tab.sphere_component_combo,
+            tab.sphere_cmap,
+            tab.sphere_range,
+            tab.sphere_auto_range,
+        ):
+            assert not box.isAncestorOf(control)
+        assert box.isAncestorOf(tab.sphere_opacity)
+
+
+class TestProbeTableColours:
+    def _cell(self, tab, row, header, role):
+        column = tab.HEADERS.index(header)
+        return tab.proxy.index(row, column).data(role)
+
+    def test_cells_follow_the_colormap(self, make_dialog, single_out):
+        from orca_nics_analyzer.probe_tab import colormap_lut, nics_colour
+
+        tab = make_dialog(single_out).probe_tab
+        value = tab.cell_value(0, tab.HEADERS.index("NICS_zz/ppm"))
+        for name in ("seismic", "viridis"):
+            tab.sphere_cmap.setCurrentText(name)
+            brush = self._cell(tab, 0, "NICS_zz/ppm", Qt.ItemDataRole.BackgroundRole)
+            expected = nics_colour(value, tab.sphere_span(), colormap_lut(name))
+            assert brush.color() == expected
+
+    def test_cells_follow_the_range(self, make_dialog, single_out):
+        tab = make_dialog(single_out).probe_tab
+        tab.sphere_cmap.setCurrentText("viridis")
+        tab.sphere_auto_range.setChecked(False)
+        tab.sphere_range.setValue(1000.0)
+        middle = self._cell(tab, 0, "NICS_zz/ppm", Qt.ItemDataRole.BackgroundRole)
+        tab.sphere_range.setValue(0.01)
+        end = self._cell(tab, 0, "NICS_zz/ppm", Qt.ItemDataRole.BackgroundRole)
+        assert middle.color() != end.color()
+
+    def test_text_stays_readable(self, make_dialog, single_out):
+        tab = make_dialog(single_out).probe_tab
+        tab.sphere_cmap.setCurrentText("viridis")
+        for row in range(tab.model.rowCount()):
+            bg = self._cell(tab, row, "NICS_zz/ppm", Qt.ItemDataRole.BackgroundRole)
+            fg = self._cell(tab, row, "NICS_zz/ppm", Qt.ItemDataRole.ForegroundRole)
+            c = bg.color()
+            luma = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+            assert fg.color().lightness() == (0 if luma > 140 else 255)
+
+    def test_fallback_without_matplotlib(self):
+        from orca_nics_analyzer.probe_tab import nics_colour
+
+        assert nics_colour(-5.0, 10.0).blue() > nics_colour(-5.0, 10.0).red()
+        assert nics_colour(5.0, 10.0).red() > nics_colour(5.0, 10.0).blue()
+        assert nics_colour(None, 10.0) is None
+
 
 # ---------------------------------------------------------------------------
 # Scan tab
