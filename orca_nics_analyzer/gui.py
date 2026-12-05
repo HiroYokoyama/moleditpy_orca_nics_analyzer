@@ -283,7 +283,7 @@ class NicsAnalyzerDialog(QDialog):
 
         from .probe_tab import ProbeTab
 
-        self.probe_tab = ProbeTab(self.field, self)
+        self.probe_tab = ProbeTab(self.field, self, plotter_getter=self._plotter)
         self.tabs.addTab(self.probe_tab, "Probes")
 
         from .icss3d_tab import Icss3DTab
@@ -403,6 +403,8 @@ class NicsAnalyzerDialog(QDialog):
                 self.icss_tab.draw(silent=True, force=True)
             elif self.field.layout["kind"] == "plane":
                 self.map_tab.refresh(force=True)
+        if self.tabs.currentWidget() is self.probe_tab:
+            self.probe_tab.draw_spheres(force=True)
         self._refresh_3d_plane_if_map_visible()
         if self._vector_chk.isChecked():
             self.icss_tab.update_axis_vector()
@@ -566,6 +568,7 @@ class NicsAnalyzerDialog(QDialog):
         self.icss_tab.show_positive.setChecked(bool(settings["icss_positive"]))
         self.icss_tab.show_negative.setChecked(bool(settings["icss_negative"]))
         self.icss_tab.show_cut_axis.setChecked(bool(settings["icss_cut_axis"]))
+        self.probe_tab.apply_settings(settings)
 
     def _settings_values(self):
         return {
@@ -591,6 +594,7 @@ class NicsAnalyzerDialog(QDialog):
             "icss_negative": self.icss_tab.show_negative.isChecked(),
             "icss_cut_axis": self.icss_tab.show_cut_axis.isChecked(),
             "icss_show_vector": self._vector_chk.isChecked(),
+            **self.probe_tab.settings_values(),
         }
 
     def _save_settings(self):
@@ -693,6 +697,10 @@ class NicsAnalyzerDialog(QDialog):
             self.scan_tab.refresh(force=True)
             if self._vector_chk.isChecked():
                 self.icss_tab.update_axis_vector()
+        elif widget is self.probe_tab:
+            self.probe_tab.draw_spheres(force=True)
+            if self._vector_chk.isChecked():
+                self.icss_tab.update_axis_vector()
         elif self._vector_chk.isChecked():
             self.icss_tab.update_axis_vector()
 
@@ -734,6 +742,9 @@ class NicsAnalyzerDialog(QDialog):
 
     def _on_probe_visibility_toggled(self, checked):
         self._load_molecule(include_probes=checked)
+        # Reloading the structure can clear the viewer; restore the spheres.
+        if self.probe_tab is not None and self.tabs.currentWidget() is self.probe_tab:
+            self.probe_tab.draw_spheres(force=True)
 
     def export_all(self):
         default = os.path.dirname(self.field.filename or "") if self.field else ""

@@ -29,6 +29,7 @@ except ImportError:  # pyvista is an optional dependency
 
 from . import cube_io
 from .map2d_tab import COLORMAPS
+from .probe_tab import ACTOR_PROBE_SPHERES
 from .tab_util import is_current_tab
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ ALL_ACTORS = (
     ACTOR_CUT_AXIS,
     ACTOR_CUT_AXIS_EDGE,
     ACTOR_AXIS_VECTOR,
+    ACTOR_PROBE_SPHERES,
 )
 
 

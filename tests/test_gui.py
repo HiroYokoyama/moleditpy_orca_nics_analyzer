@@ -480,7 +480,9 @@ class TestDragAndDrop:
 
         dlg = make_dialog()
         mime = _mime_for_path(volume_out)
-        event = self._shift_drop(mime, Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
+        event = self._shift_drop(
+            mime, Qt.DropAction.CopyAction | Qt.DropAction.MoveAction
+        )
         assert event.proposedAction() == Qt.DropAction.MoveAction
         dlg.dropEvent(event)
         assert event.isAccepted()
@@ -615,6 +617,112 @@ class TestProbeTable:
         ):
             dialog.probe_tab.export_csv()
         assert list(tmp_path.iterdir()) == []
+
+
+def _sphere_calls(plotter):
+    from orca_nics_analyzer.probe_tab import ACTOR_PROBE_SPHERES
+
+    return [
+        c
+        for c in plotter.add_mesh.call_args_list
+        if c.kwargs.get("name") == ACTOR_PROBE_SPHERES
+    ]
+
+
+def _on_probe_tab(make_dialog, path):
+    dialog = make_dialog(path)
+    dialog.tabs.setCurrentWidget(dialog.probe_tab)
+    return dialog
+
+
+class TestProbeSpheres:
+    def test_drawn_when_the_probes_tab_opens(
+        self, make_dialog, single_out, fake_plotter
+    ):
+        dialog = make_dialog(single_out)
+        assert not _sphere_calls(fake_plotter)  # opens on the 1D scan
+        dialog.tabs.setCurrentWidget(dialog.probe_tab)
+        calls = _sphere_calls(fake_plotter)
+        assert calls
+        kwargs = calls[-1].kwargs
+        assert kwargs["cmap"] == "seismic"
+        assert kwargs["opacity"] == pytest.approx(0.5)
+        mesh = calls[-1].args[0]
+        values = dialog.field.values("zz")
+        span = float(np.nanmax(np.abs(values)))
+        assert kwargs["clim"] == pytest.approx((-span, span))
+        assert "NICS" in mesh.array_names
+
+    def test_not_drawn_for_a_volume_opening_on_icss(
+        self, make_dialog, volume_out, fake_plotter
+    ):
+        make_dialog(volume_out)
+        assert not _sphere_calls(fake_plotter)
+
+    def test_style_controls_redraw(self, make_dialog, single_out, fake_plotter):
+        dialog = _on_probe_tab(make_dialog, single_out)
+        tab = dialog.probe_tab
+        tab.sphere_opacity.setValue(30)
+        tab.sphere_cmap.setCurrentText("viridis")
+        tab.sphere_auto_range.setChecked(False)
+        tab.sphere_range.setValue(4.0)
+        kwargs = _sphere_calls(fake_plotter)[-1].kwargs
+        assert kwargs["opacity"] == pytest.approx(0.3)
+        assert kwargs["cmap"] == "viridis"
+        assert kwargs["clim"] == pytest.approx((-4.0, 4.0))
+
+    def test_radius_sets_sphere_size(self, make_dialog, single_out, fake_plotter):
+        dialog = _on_probe_tab(make_dialog, single_out)
+        dialog.probe_tab.sphere_radius.setValue(1.0)
+        mesh = _sphere_calls(fake_plotter)[-1].args[0]
+        n = len(dialog.field.probe_coords)
+        first = mesh.points[: mesh.n_points // n]
+        assert np.ptp(first, axis=0).max() == pytest.approx(2.0, rel=0.01)
+
+    def test_unticking_removes_them(self, make_dialog, single_out, fake_plotter):
+        from orca_nics_analyzer.probe_tab import ACTOR_PROBE_SPHERES
+
+        dialog = _on_probe_tab(make_dialog, single_out)
+        fake_plotter.reset_mock()
+        dialog.probe_tab.show_spheres.setChecked(False)
+        fake_plotter.remove_actor.assert_any_call(ACTOR_PROBE_SPHERES)
+        assert not _sphere_calls(fake_plotter)
+
+    def test_leaving_the_tab_removes_them(self, make_dialog, single_out, fake_plotter):
+        from orca_nics_analyzer.probe_tab import ACTOR_PROBE_SPHERES
+
+        dialog = _on_probe_tab(make_dialog, single_out)
+        fake_plotter.reset_mock()
+        dialog.tabs.setCurrentWidget(dialog.summary)
+        fake_plotter.remove_actor.assert_any_call(ACTOR_PROBE_SPHERES)
+        assert not _sphere_calls(fake_plotter)
+        dialog.tabs.setCurrentWidget(dialog.probe_tab)
+        assert _sphere_calls(fake_plotter)
+
+    def test_too_many_probes_are_skipped(
+        self, make_dialog, single_out, fake_plotter, monkeypatch
+    ):
+        monkeypatch.setattr("orca_nics_analyzer.probe_tab.MAX_SPHERES", 1)
+        dialog = _on_probe_tab(make_dialog, single_out)
+        assert not _sphere_calls(fake_plotter)
+        assert "too many" in dialog.probe_tab.sphere_status.text()
+
+    def test_style_is_remembered(self, make_dialog, single_out, fake_plotter):
+        first = make_dialog(single_out)
+        tab = first.probe_tab
+        tab.sphere_cmap.setCurrentText("viridis")
+        tab.sphere_opacity.setValue(70)
+        tab.sphere_radius.setValue(0.6)
+        tab.sphere_auto_range.setChecked(False)
+        tab.sphere_range.setValue(7.5)
+        first._save_settings()
+        second = make_dialog(single_out)
+        tab = second.probe_tab
+        assert tab.sphere_cmap.currentText() == "viridis"
+        assert tab.sphere_opacity.value() == 70
+        assert tab.sphere_radius.value() == pytest.approx(0.6)
+        assert not tab.sphere_auto_range.isChecked()
+        assert tab.sphere_range.value() == pytest.approx(7.5)
 
 
 # ---------------------------------------------------------------------------
