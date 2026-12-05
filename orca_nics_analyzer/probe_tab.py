@@ -1,4 +1,8 @@
-"""Probe table: every ghost centre with its NICS values.
+"""Probe table: every ghost centre with its NICS values, and 3D spheres.
+
+While the tab is on show, each probe can be drawn in the host's 3D view as a
+semi-transparent sphere coloured by its NICS value (colormap, opacity, radius
+and range adjustable).
 
 A model/view table rather than QTableWidget: a volume grid carries tens of
 thousands of probes, and one QTableWidgetItem per cell (x 12 columns) makes
@@ -8,28 +12,47 @@ building — and rebuilding on every NICS_zz axis change — take seconds.
 import logging
 import os
 
+import numpy as np
 from PySide6.QtCore import QAbstractTableModel, QSortFilterProxyModel, Qt
 from PySide6.QtGui import QBrush, QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QTableView,
     QVBoxLayout,
     QWidget,
 )
 
+try:
+    import pyvista as pv
+except ImportError:  # pyvista is an optional dependency
+    pv = None
+
 from .analysis import NicsField
+from .map2d_tab import COLORMAPS
+from .tab_util import is_current_tab
 
 logger = logging.getLogger(__name__)
 
 #: Colour ramp endpoints for the NICS column background.
 _DIATROPIC = QColor(60, 110, 200)
 _PARATROPIC = QColor(200, 70, 60)
+
+#: Host-viewer actor name of the probe spheres.
+ACTOR_PROBE_SPHERES = "nics_probe_spheres"
+
+#: Above this many probes the spheres are not drawn: a volume grid is read
+#: through its isosurfaces (3D ICSS tab), not as thousands of balls.
+MAX_SPHERES = 5000
 
 #: Role carrying a cell's raw value, which the proxy sorts on.
 SORT_ROLE = Qt.ItemDataRole.UserRole
@@ -130,15 +153,22 @@ class _ProbeSortProxy(QSortFilterProxyModel):
 
 
 class ProbeTab(QWidget):
-    """Sortable table of probes, with CSV copy/export."""
+    """Sortable table of probes, with CSV copy/export and 3D spheres."""
 
     HEADERS = ProbeTableModel.HEADERS
 
-    def __init__(self, field, parent=None):
+    def __init__(self, field, parent=None, plotter_getter=None):
         super().__init__(parent)
         self.field = field
+        self._plotter_getter = plotter_getter
+        #: The range the user typed; the Auto span never overwrites it.
+        self.manual_span = 10.0
+        # No drawing until the dialog has the tab in place and the molecule
+        # loaded; it calls draw_spheres itself then.
+        self._ui_ready = False
         self._build_ui()
         self.refresh()
+        self._ui_ready = True
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -177,6 +207,72 @@ class ProbeTab(QWidget):
         row.addWidget(save_btn)
         layout.addLayout(row)
 
+        layout.addWidget(self._build_sphere_box())
+
+    def _build_sphere_box(self):
+        box = QGroupBox("3D spheres")
+        row = QHBoxLayout(box)
+
+        self.show_spheres = QCheckBox("Show in 3D")
+        self.show_spheres.setChecked(True)
+        self.show_spheres.setToolTip(
+            "Draw a semi-transparent sphere at every probe in the 3D viewer, "
+            "coloured by its NICS value."
+        )
+        self.show_spheres.toggled.connect(self._on_sphere_control_changed)
+        row.addWidget(self.show_spheres)
+
+        row.addWidget(QLabel("Colormap:"))
+        self.sphere_cmap = QComboBox()
+        self.sphere_cmap.addItems(COLORMAPS)
+        if "seismic" in COLORMAPS:
+            self.sphere_cmap.setCurrentText("seismic")
+        self.sphere_cmap.currentTextChanged.connect(self._on_sphere_control_changed)
+        row.addWidget(self.sphere_cmap)
+
+        row.addWidget(QLabel("Opacity:"))
+        self.sphere_opacity = QSpinBox()
+        self.sphere_opacity.setRange(5, 100)
+        self.sphere_opacity.setSingleStep(5)
+        self.sphere_opacity.setSuffix(" %")
+        self.sphere_opacity.setValue(50)
+        self.sphere_opacity.valueChanged.connect(self._on_sphere_control_changed)
+        row.addWidget(self.sphere_opacity)
+
+        row.addWidget(QLabel("Radius:"))
+        self.sphere_radius = QDoubleSpinBox()
+        self.sphere_radius.setRange(0.05, 3.0)
+        self.sphere_radius.setSingleStep(0.05)
+        self.sphere_radius.setDecimals(2)
+        self.sphere_radius.setSuffix(" \u00c5")
+        self.sphere_radius.setValue(0.35)
+        self.sphere_radius.valueChanged.connect(self._on_sphere_control_changed)
+        row.addWidget(self.sphere_radius)
+
+        row.addWidget(QLabel("Range \u00b1"))
+        self.sphere_range = QDoubleSpinBox()
+        self.sphere_range.setRange(0.01, 1000.0)
+        self.sphere_range.setDecimals(2)
+        self.sphere_range.setSingleStep(1.0)
+        self.sphere_range.setSuffix(" ppm")
+        self.sphere_range.setValue(self.manual_span)
+        self.sphere_range.setEnabled(False)
+        self.sphere_range.valueChanged.connect(self._on_sphere_range_changed)
+        row.addWidget(self.sphere_range)
+
+        self.sphere_auto_range = QCheckBox("Auto")
+        self.sphere_auto_range.setChecked(True)
+        self.sphere_auto_range.setToolTip(
+            "Colour range \u00b1 the largest |NICS| among the probes."
+        )
+        self.sphere_auto_range.toggled.connect(self._on_sphere_auto_toggled)
+        row.addWidget(self.sphere_auto_range)
+
+        self.sphere_status = QLabel()
+        self.sphere_status.setWordWrap(True)
+        row.addWidget(self.sphere_status, 1)
+        return box
+
     # -- data ------------------------------------------------------------
     def refresh(self):
         rows = self.field.probe_rows()
@@ -187,6 +283,7 @@ class ProbeTab(QWidget):
         else:
             self.table.horizontalHeader().setDefaultSectionSize(90)
         self.info.setText(self._summary(rows))
+        self.draw_spheres()
 
     def cell_text(self, row, column):
         """The text shown at (*row*, *column*) of the table, as sorted on screen."""
@@ -207,6 +304,162 @@ class ProbeTab(QWidget):
         else:
             parts.append("no shielding tensors in this output — isotropic values only")
         return "   |   ".join(parts)
+
+    # -- 3D spheres --------------------------------------------------------
+    def sphere_component(self):
+        """``"zz"`` when the output has shielding tensors, else ``"iso"``."""
+        return "zz" if self.field.has_tensors else "iso"
+
+    def sphere_values(self):
+        """NICS value per probe for the sphere colours; missing ones are NaN."""
+        return self.field.values(self.sphere_component())
+
+    def auto_span(self):
+        values = self.sphere_values()
+        finite = np.abs(values[np.isfinite(values)])
+        peak = float(finite.max()) if finite.size else 0.0
+        return peak if peak > 0 else 1.0
+
+    def sphere_span(self):
+        if self.sphere_auto_range.isChecked():
+            return self.auto_span()
+        return float(self.sphere_range.value())
+
+    def apply_settings(self, settings):
+        """Set the sphere controls from saved preferences, without drawing."""
+        controls = (
+            self.show_spheres,
+            self.sphere_cmap,
+            self.sphere_opacity,
+            self.sphere_radius,
+            self.sphere_range,
+            self.sphere_auto_range,
+        )
+        for control in controls:
+            control.blockSignals(True)
+        try:
+            self.show_spheres.setChecked(bool(settings["probe_spheres"]))
+            if settings["probe_colormap"] in COLORMAPS:
+                self.sphere_cmap.setCurrentText(settings["probe_colormap"])
+            self.sphere_opacity.setValue(round(settings["probe_opacity"] * 100))
+            self.sphere_radius.setValue(float(settings["probe_radius"]))
+            self.manual_span = float(settings["probe_range"])
+            self.sphere_auto_range.setChecked(bool(settings["probe_auto_range"]))
+            self._sync_range_spin()
+        finally:
+            for control in controls:
+                control.blockSignals(False)
+
+    def settings_values(self):
+        return {
+            "probe_spheres": self.show_spheres.isChecked(),
+            "probe_colormap": self.sphere_cmap.currentText(),
+            "probe_opacity": self.sphere_opacity.value() / 100.0,
+            "probe_radius": self.sphere_radius.value(),
+            "probe_range": self.manual_span,
+            "probe_auto_range": self.sphere_auto_range.isChecked(),
+        }
+
+    def _sync_range_spin(self):
+        """Show the span in use; editable only while Auto is off."""
+        auto = self.sphere_auto_range.isChecked()
+        self.sphere_range.setEnabled(not auto)
+        self.sphere_range.blockSignals(True)
+        self.sphere_range.setValue(self.auto_span() if auto else self.manual_span)
+        self.sphere_range.blockSignals(False)
+
+    def _on_sphere_auto_toggled(self, _checked):
+        self._sync_range_spin()
+        self.draw_spheres()
+
+    def _on_sphere_range_changed(self, value):
+        if not self.sphere_auto_range.isChecked():
+            self.manual_span = float(value)
+        self.draw_spheres()
+
+    def _on_sphere_control_changed(self, *_):
+        self.draw_spheres()
+
+    def _plotter(self):
+        if self._plotter_getter is None:
+            return None
+        try:
+            return self._plotter_getter()
+        except (RuntimeError, AttributeError) as e:  # host window torn down
+            logger.warning("[orca_nics_analyzer] no plotter: %s", e)
+            return None
+
+    def remove_spheres(self, plotter=None):
+        plotter = plotter if plotter is not None else self._plotter()
+        if plotter is None:
+            return
+        try:
+            plotter.remove_actor(ACTOR_PROBE_SPHERES)
+        except (KeyError, RuntimeError, AttributeError) as e:
+            logger.debug("[orca_nics_analyzer] remove probe spheres: %s", e)
+
+    def sphere_mesh(self):
+        """One glyph mesh: a sphere at every probe carrying its NICS value."""
+        cloud = pv.PolyData(np.asarray(self.field.probe_coords, dtype=float))
+        cloud["NICS"] = self.sphere_values()
+        ball = pv.Sphere(radius=1.0, theta_resolution=20, phi_resolution=20)
+        return cloud.glyph(
+            geom=ball, scale=False, orient=False, factor=self.sphere_radius.value()
+        )
+
+    def draw_spheres(self, force=False):
+        """Redraw the probe spheres, when this tab is the one on show."""
+        if not self._ui_ready or (not force and not is_current_tab(self)):
+            return
+        if pv is None:
+            self.sphere_status.setText("pyvista is not installed.")
+            return
+        plotter = self._plotter()
+        if plotter is None:
+            return
+        self.remove_spheres(plotter)
+        n = len(self.field.probe_coords)
+        if self.sphere_auto_range.isChecked():
+            self._sync_range_spin()
+        if not self.show_spheres.isChecked() or n == 0:
+            self.sphere_status.setText("")
+            self._render(plotter)
+            return
+        if n > MAX_SPHERES:
+            self.sphere_status.setText(
+                f"{n} probes: too many for spheres; use the 3D ICSS tab."
+            )
+            self._render(plotter)
+            return
+        span = self.sphere_span()
+        title = "NICS_zz / ppm" if self.sphere_component() == "zz" else "NICS / ppm"
+        try:
+            plotter.add_mesh(
+                self.sphere_mesh(),
+                scalars="NICS",
+                cmap=self.sphere_cmap.currentText(),
+                clim=(-span, span),
+                opacity=self.sphere_opacity.value() / 100.0,
+                nan_color="lightgray",
+                smooth_shading=True,
+                name=ACTOR_PROBE_SPHERES,
+                reset_camera=False,
+                show_scalar_bar=True,
+                scalar_bar_args={"title": title},
+            )
+        except (RuntimeError, ValueError, TypeError) as e:
+            logger.warning("[orca_nics_analyzer] probe spheres: %s", e)
+            self.sphere_status.setText(f"Could not draw the spheres: {e}")
+            return
+        self.sphere_status.setText("")
+        self._render(plotter)
+
+    @staticmethod
+    def _render(plotter):
+        try:
+            plotter.render()
+        except (RuntimeError, AttributeError) as e:
+            logger.debug("[orca_nics_analyzer] render: %s", e)
 
     # -- export ----------------------------------------------------------
     def copy_csv(self):
