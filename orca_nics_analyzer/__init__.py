@@ -18,7 +18,7 @@ from .parser import read_output_text
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "ORCA NICS Analyzer"
-PLUGIN_VERSION = "0.8.1"
+PLUGIN_VERSION = "0.8.2"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Analyze NICS data in ORCA output files: single-probe tables, 2D NICS maps "
@@ -96,16 +96,31 @@ def _warn_missing_shieldings(parent):
     )
 
 
+def open_file(path, context=None):
+    """Open an ORCA output in the analyzer window. **Public API.**
+
+    Other plugins (the ORCA Result Analyzer) hand NICS outputs over through
+    this function, so its name and signature are a contract. *context* is the
+    caller's plugin context and may be omitted: this plugin's own is used.
+    Returns True when the file was loaded; problems are shown to the user.
+    """
+    context = context if context is not None else _context
+    if context is None:
+        return False
+    return _open_file(path, context)
+
+
 def _open_file(path, context):
     """Parse an ORCA output and load its data into the analyzer window.
 
     If the window is already open (empty or from a previous file) the existing
-    dialog is reused; otherwise a new one is created.
+    dialog is reused; otherwise a new one is created. Kept under this name for
+    ORCA Result Analyzer releases that call it directly.
     """
     mw = context.get_main_window()
     parser = parse_output_file(path, mw)
     if parser is None:
-        return
+        return False
 
     existing = context.get_window("nics_analyzer")
     if existing is not None:
@@ -114,7 +129,7 @@ def _open_file(path, context):
             existing.load_parser(parser)
             existing.raise_()
             existing.activateWindow()
-            return
+            return True
         except (RuntimeError, AttributeError) as e:
             logger.warning("[orca_nics_analyzer] reusing previous window: %s", e)
 
@@ -123,6 +138,7 @@ def _open_file(path, context):
     dlg = NicsAnalyzerDialog(parser, context, parent=mw)
     context.register_window("nics_analyzer", dlg)
     dlg.show()
+    return True
 
 
 def initialize(context):
