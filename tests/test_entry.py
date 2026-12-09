@@ -118,3 +118,30 @@ class TestMenuAction:
         callback()
         previous.raise_.assert_called_once()
         previous.activateWindow.assert_called_once()
+
+
+class TestPublicOpenFile:
+    """``open_file`` is what the ORCA Result Analyzer calls; keep its contract."""
+
+    def test_uses_the_given_context(self, volume_out, fake_context):
+        with patch("orca_nics_analyzer.gui.NicsAnalyzerDialog.show"):
+            assert plugin.open_file(volume_out, fake_context) is True
+        dialogs = [c.args[1] for c in fake_context.register_window.call_args_list]
+        assert dialogs and dialogs[-1] is not None
+        dialogs[-1].close()
+
+    def test_falls_back_to_the_plugins_own_context(
+        self, volume_out, fake_context, monkeypatch
+    ):
+        monkeypatch.setattr(plugin, "_context", fake_context)
+        with patch("orca_nics_analyzer.gui.NicsAnalyzerDialog.show"):
+            assert plugin.open_file(volume_out) is True
+        fake_context.register_window.call_args_list[-1].args[1].close()
+
+    def test_without_any_context_does_nothing(self, volume_out, monkeypatch):
+        monkeypatch.setattr(plugin, "_context", None)
+        assert plugin.open_file(volume_out) is False
+
+    def test_an_unreadable_file_returns_false(self, tmp_path, fake_context):
+        with patch("orca_nics_analyzer._warn"):
+            assert plugin.open_file(str(tmp_path / "nope.out"), fake_context) is False
