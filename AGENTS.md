@@ -41,7 +41,9 @@ Do not use alternate test runners for validation. Keep generated cube folders an
 
 ## Commits
 
-Make focused commits and use the repository default Git identity. Add this trailer to each commit:
-
-`Assisted-by: GPT 5.6 Luna`
+Make focused commits and use the repository default Git identity. End each commit message with an `Assisted-by:` or `Co-Authored-By:` trailer
+that names the model which did the work, with its version, for example
+`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` or
+`Assisted-by: <model name and version>`. Name the model actually in use: never
+copy a model name from an earlier commit or from an example.
 
