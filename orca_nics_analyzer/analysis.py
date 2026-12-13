@@ -246,7 +246,8 @@ class NicsField:
         steps = []
         for a in range(3):
             if len(coords[a]) > 1:
-                steps.append(float(coords[a][1] - coords[a][0]) * axes[a])
+                step = float(coords[a][-1] - coords[a][0]) / (len(coords[a]) - 1)
+                steps.append(step * axes[a])
             else:
                 # A flat axis still needs a non-zero voxel vector for the cube
                 # format; 1 Angstrom keeps the slab visibly thin.

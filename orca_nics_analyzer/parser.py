@@ -107,7 +107,7 @@ class NicsParser:
             if re.match(r"^\s*Program Version\s+\d", line):
                 start = i
                 version = line
-            elif re.match(r"^\s*\*?\s*JOB NUMBER\s+\d+\s*\*?\s*$", line):
+            elif re.match(r"^\s*[*$]*\s*JOB NUMBER\s+\d+\s*[*$]*\s*$", line):
                 start = i
         lines = lines[start:]
         if version and not any("Program Version" in line for line in lines):

@@ -8,6 +8,11 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 0.8.3 — 2026-12-13
+
+- **Wrong results, 0.8.2 and earlier: ORCA 5/6/7 multi-job (`$new_job`) banners with repeated delimiters (`*** JOB NUMBER n ***`, `$$$$$$$ JOB NUMBER n $$$$$$$`) were not recognised as job boundaries**, allowing geometry or shielding data from an earlier job to bleed into the last job.
+- **Cube grid step accuracy**: `NicsField.grid()` now computes the mean step `(coords[-1] - coords[0]) / (n - 1)` across the full grid span instead of using only the first interval `coords[1] - coords[0]`, preventing small rounding offsets in the first spacing from drifting across the cube.
+
 ## 0.8.1 — 2026-12-05
 
 - Probes tab: the table and the spheres in the 3D view now share one colour scale, so a probe's colour means the same value in both.
