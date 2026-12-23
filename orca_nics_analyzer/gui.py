@@ -203,7 +203,9 @@ class NicsAnalyzerDialog(QDialog):
             self.axis_combo.addItem(label, mode)
         self.axis_combo.setToolTip(
             "The direction NICS_zz is projected onto. ICSS maps use the grid "
-            "normal; single probes are usually quoted against the ring normal."
+            "normal; single probes are usually quoted against the ring normal. "
+            "A grid normal that does not follow the rings is replaced by the "
+            "normal of the ring nearest to each probe."
         )
         self.axis_combo.currentIndexChanged.connect(self._on_axis_changed)
         self.axis_combo.setEnabled(False)
@@ -383,7 +385,9 @@ class NicsAnalyzerDialog(QDialog):
             self.axis_combo.setEnabled(True)
             self.axis_combo.setToolTip(
                 "The direction NICS_zz is projected onto. ICSS maps use the grid "
-                "normal; single probes are usually quoted against the ring normal."
+                "normal; single probes are usually quoted against the ring normal. "
+                "A grid normal that does not follow the rings is replaced by the "
+                "normal of the ring nearest to each probe."
             )
             self._vector_chk.setEnabled(True)
             self._vector_chk.setToolTip(
