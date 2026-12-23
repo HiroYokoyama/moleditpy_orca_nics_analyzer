@@ -8,6 +8,10 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 0.8.4 — 2026-12-23
+
+- **Wrong results, 0.8.3 and earlier: with the default axis "Grid normal", NICS_zz could be projected on a direction inside the ring plane.** The axis of the probe layout was used without comparing it with the ring normal. Affected are outputs whose probes form a line or a plane that does not follow the ring: one probe per ring on a molecule with two rings or a linear acene (naphthalene, indole, biphenyl), NICS(0) and NICS(1) probes on both rings, a scan parallel to the ring plane, and a 2D map standing on the ring or tilted against it by more than about 26 degrees. The table, the "Character" column, the CSV files, the plots and the cubes showed the in-plane component as NICS_zz. Such probes now use the normal of the ring nearest to each probe, and the summary says so. NICS(iso), scans along the ring normal, maps parallel to the ring and 3D grids are unchanged. To check old results, open the output again; the ORCA calculation does not need to be repeated.
+
 ## 0.8.3 — 2026-12-13
 
 - **Wrong results, 0.8.2 and earlier: ORCA 5/6/7 multi-job (`$new_job`) banners with repeated delimiters (`*** JOB NUMBER n ***`, `$$$$$$$ JOB NUMBER n $$$$$$$`) were not recognised as job boundaries**, allowing geometry or shielding data from an earlier job to bleed into the last job.

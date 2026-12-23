@@ -77,8 +77,11 @@ paratropic (antiaromatic):
   ORCA prints the total tensor unsymmetrized; only the symmetric part is
   observable, so it is symmetrized before projection.
 - The **axis** is selectable: the grid normal (the ICSS convention), the nearest
-  ring's normal (usual for single probes), or a lab axis. Rings are perceived from
-  the real atoms only, so a cloud of ghosts never invents one.
+  ring's normal (usual for single probes), or a lab axis. When the axis of a probe
+  line or plane does not follow the ring normal (one probe per ring, a scan parallel
+  to the ring, a map standing on the ring), the grid normal is replaced by the normal
+  of the ring nearest to each probe, and the summary says so. Rings are perceived
+  from the real atoms only, so a cloud of ghosts never invents one.
 
 Outputs with no shielding tensors still work — the isotropic values are shown and
 the NICS_zz controls are disabled rather than guessing.

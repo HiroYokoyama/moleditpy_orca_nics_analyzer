@@ -21,6 +21,18 @@ AXIS_MODES = ("grid", "ring", "x", "y", "z")
 
 COMPONENTS = ("iso", "zz")
 
+#: abs(cos) from which a direction counts as running along a ring normal.
+ALONG_NORMAL = 0.9
+
+#: In-plane offset in Angstrom up to which a probe counts as over a ring centre.
+ON_RING_AXIS = 0.5
+
+#: Elements of ordinary rings. A three-membered ring with any other element is
+#: a metal bonded to two atoms of a pi ligand, not a ring to read a normal from.
+_RING_ELEMENTS = frozenset(
+    ("B", "C", "N", "O", "Al", "Si", "P", "S", "Ga", "Ge", "As", "Se", "Te")
+)
+
 
 class NicsField:
     """Probe table, layout and grid fields for one ORCA output."""
@@ -32,6 +44,7 @@ class NicsField:
         self.axis_mode = axis_mode
         self.custom_axis = custom_axis
         self._override_stack_axis = None
+        self._grid_axis_follows_rings = True
 
         data = parser.data
         self.warnings = list(data.get("warnings", []))
@@ -143,9 +156,45 @@ class NicsField:
             return self.layout["axes"][self.natural_stack_axis_index()]
         return None
 
+    def _check_grid_axis(self, nearest):
+        """True when the layout's axis is usable as the z of NICS_zz.
+
+        One probe per ring on naphthalene forms a "line" and its NICS(0)/NICS(1)
+        set a "plane", but the axis of those layouts lies in the ring plane, and
+        NICS_zz along it is an in-plane component. *nearest* holds the
+        :func:`nics_math.nearest_ring` result of every probe. A volume already
+        picks its axis by the ring normal.
+        """
+        axis = self.grid_normal
+        if axis is None or self.layout["kind"] not in ("line", "plane"):
+            return True
+        found = [n for n in nearest if n[0] is not None]
+        if not found or any(self._is_metal_triangle(n[0]) for n in found):
+            return True
+        if self.layout["kind"] == "line":
+            # Judge a line by the rings it passes over: the far end of a scan can
+            # be nearest to a tilted ring beside the one being scanned.
+            found = [n for n in found if n[2] <= ON_RING_AXIS] or found
+        rings = {id(n[0]): n[0] for n in found}.values()
+        along = [abs(float(axis @ r["normal"])) >= ALONG_NORMAL for r in rings]
+        # A map also covers tilted neighbours, so following one ring is enough.
+        return all(along) if self.layout["kind"] == "line" else any(along)
+
+    def _is_metal_triangle(self, ring):
+        return ring["size"] == 3 and any(
+            self.real_symbols[a] not in _RING_ELEMENTS for a in ring["atoms"]
+        )
+
+    @property
+    def effective_axis_mode(self):
+        """The axis mode in use: "grid" becomes "ring" when the grid cannot serve."""
+        if self.axis_mode == "grid" and not self._grid_axis_follows_rings:
+            return "ring"
+        return self.axis_mode
+
     def axis_for(self, probe):
         """The z direction used for this probe's NICS_zz."""
-        mode = self.axis_mode
+        mode = self.effective_axis_mode
         if mode == "x":
             return np.array([1.0, 0.0, 0.0])
         if mode == "y":
@@ -171,10 +220,12 @@ class NicsField:
     # -- probes ----------------------------------------------------------
     def _build_probes(self):
         out = []
+        nearest = [nm.nearest_ring(xyz, self.rings) for xyz in self.probe_coords]
+        self._grid_axis_follows_rings = self._check_grid_axis(nearest)
         for n, idx in enumerate(self.probe_indices):
             entry = self.entries[n]
             xyz = self.probe_coords[n]
-            ring, height, in_plane = nm.nearest_ring(xyz, self.rings)
+            ring, height, in_plane = nearest[n]
             probe = {
                 "n": n,
                 "idx": idx,
@@ -422,7 +473,9 @@ class NicsField:
             # normal. A scan parallel to the ring plane (an XY-scan) has the
             # same height at every probe and would collapse onto one x value.
             normal = self.mean_ring_normal
-            use_height = normal is not None and abs(float(axis @ normal)) >= 0.9
+            use_height = normal is not None and (
+                abs(float(axis @ normal)) >= ALONG_NORMAL
+            )
         if use_height:
             distance = np.array(heights, dtype=float)
             label = "height above the ring plane / A"
@@ -489,7 +542,7 @@ class NicsField:
         if path is None:
             raise ValueError("no output path — the source file location is unknown")
         axis = self._cube_axis(component)
-        axis_mode = self.axis_mode if component == "zz" else None
+        axis_mode = self.effective_axis_mode if component == "zz" else None
         label = "NICS_iso" if component == "iso" else "NICS_zz"
         cube_io.write_cube(
             path,
@@ -509,7 +562,7 @@ class NicsField:
         """A global NICS_zz axis suitable for cube cache validation."""
         if component != "zz" or not self.probes:
             return None
-        if self.axis_mode == "ring":
+        if self.effective_axis_mode == "ring":
             # Each probe may use a different nearest-ring normal.
             return None
         return self.axis_for(self.probes[0])
@@ -551,11 +604,11 @@ class NicsField:
                 return None
             if component == "zz":
                 saved_mode = info.get("axis_mode")
-                if saved_mode is not None and saved_mode != self.axis_mode:
+                if saved_mode is not None and saved_mode != self.effective_axis_mode:
                     return None
                 # Old stamps do not identify non-grid projections, so do not
                 # risk reusing a value field made with an unknown axis.
-                if saved_mode is None and self.axis_mode != "grid":
+                if saved_mode is None and self.effective_axis_mode != "grid":
                     return None
                 expected_axis = self._cube_axis(component)
                 saved_axis = info.get("axis")
@@ -652,6 +705,9 @@ class NicsField:
     def summary_text(self, plugin_version="0.0.0"):
         """Human-readable header shown in the GUI and written into the report."""
         axis_info = f"{self.axis_mode}"
+        replaced = self.effective_axis_mode != self.axis_mode
+        if replaced:
+            axis_info += " -> nearest ring normal"
         if self.probes:
             vec = self.axis_for(self.probes[0])
             norm = np.linalg.norm(vec)
@@ -675,6 +731,12 @@ class NicsField:
             f"Shielding tensors: {'yes' if self.has_tensors else 'no (isotropic only)'}",
             f"NICS_zz axis: {axis_info}",
         ]
+        if replaced and self.has_tensors:
+            lines.append(
+                "Warning: the axis of the probe layout does not follow the ring "
+                "normal, so NICS_zz uses the normal of the ring nearest to each "
+                "probe. Choose a manual vector for another direction."
+            )
         for w in self.warnings:
             lines.append(f"Warning: {w}")
         return "\n".join(lines)

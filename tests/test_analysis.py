@@ -7,6 +7,7 @@ checks the parse-and-project chain rather than a copied number.
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +16,7 @@ np = pytest.importorskip("numpy")
 from make_fixtures import ISO_K, RING_K, shielding_tensor
 
 from orca_nics_analyzer import cube_io
-from orca_nics_analyzer.analysis import export_all, load_field
+from orca_nics_analyzer.analysis import NicsField, export_all, load_field
 
 
 def expected_nics(point, axis=(0, 0, 1)):
@@ -624,3 +625,124 @@ def test_cache_rejects_corrupted_scalar_values(plane_out, tmp_path):
     text = Path(path).read_text(encoding="utf-8")
     Path(path).write_text(text.rsplit("\n", 2)[0] + "\n", encoding="utf-8")
     assert field.cached_cube("iso", plugin_version="0.6.0") is None
+
+
+class TestGridAxisAgainstTheRings:
+    """The probe layout's axis is only the z of NICS_zz along a ring normal."""
+
+    C1, C2 = (-1.21, 0.0, 0.0), (1.21, 0.0, 0.0)
+
+    @staticmethod
+    def _hexagon(centre, normal=(0.0, 0.0, 1.0), radius=1.40, symbol="C"):
+        n = np.asarray(normal, float) / np.linalg.norm(normal)
+        u = np.cross(n, [1.0, 0.0, 0.0])
+        if np.linalg.norm(u) < 1e-6:
+            u = np.array([0.0, 1.0, 0.0])
+        u /= np.linalg.norm(u)
+        v = np.cross(n, u)
+        angles = np.pi / 3.0 * np.arange(6)
+        ring = [np.cos(a) * u + np.sin(a) * v for a in angles]
+        return [(symbol, np.asarray(centre) + radius * p) for p in ring]
+
+    def _naphthalene(self):
+        """Two fused hexagons in the xy plane, sharing the bond at x = 0."""
+        atoms = []
+        for centre in (self.C1, self.C2):
+            for symbol, xyz in self._hexagon(centre):
+                if all(np.linalg.norm(xyz - other) > 0.3 for _, other in atoms):
+                    atoms.append((symbol, xyz))
+        return atoms
+
+    @staticmethod
+    def _field(atoms, probes, **kwargs):
+        tensor = np.diag([1.0, 2.0, 30.0])  # sigma_zz stands out
+
+        shielding = {"symbol": "H", "iso": 11.0, "tensor": tensor}
+        parser = SimpleNamespace(
+            filename=None,
+            real_atoms=[{"symbol": s, "xyz": tuple(p)} for s, p in atoms],
+            data={"has_tensors": True, "warnings": []},
+            probes=[
+                (len(atoms) + n, tuple(p), shielding) for n, p in enumerate(probes)
+            ],
+        )
+        return NicsField(parser, **kwargs)
+
+    def test_one_probe_per_ring(self):
+        """The probes form a line from ring to ring, inside the ring plane."""
+        field = self._field(self._naphthalene(), [(-1.21, 0, 1.0), (1.21, 0, 1.0)])
+        assert len(field.rings) == 2
+        assert field.layout["kind"] == "line"
+        assert field.values("zz") == pytest.approx([-30.0, -30.0])
+        text = field.summary_text()
+        assert "grid -> nearest ring normal" in text
+        assert "does not follow the ring normal" in text
+
+    def test_nics_zero_and_one_on_both_rings(self):
+        """2 x 3 probes form a plane that contains the ring normal."""
+        probes = [(x, 0.0, z) for x in (-1.21, 1.21) for z in (0.0, 1.0, -1.0)]
+        field = self._field(self._naphthalene(), probes)
+        assert field.layout["kind"] == "plane"
+        assert field.values("zz") == pytest.approx([-30.0] * 6)
+
+    @pytest.mark.parametrize("y", [0.0, 1.0])
+    def test_scan_parallel_to_the_ring(self, y):
+        probes = [(x, y, 1.0) for x in np.linspace(-4.0, 4.0, 9)]
+        field = self._field(self._naphthalene(), probes)
+        assert field.layout["kind"] == "line"
+        assert field.values("zz") == pytest.approx([-30.0] * 9)
+
+    def test_scan_along_the_normal_keeps_the_grid_axis(self):
+        probes = [(-1.21, 0.0, z) for z in np.linspace(0.0, 5.0, 11)]
+        field = self._field(self._naphthalene(), probes)
+        assert field.effective_axis_mode == "grid"
+        assert field.values("zz") == pytest.approx([-30.0] * 11)
+        assert "Warning" not in field.summary_text()
+
+    def test_map_parallel_to_the_ring_keeps_the_grid_axis(self):
+        steps = np.linspace(-3.0, 3.0, 5)
+        field = self._field(
+            self._naphthalene(), [(x, y, 1.0) for x in steps for y in steps]
+        )
+        assert field.effective_axis_mode == "grid"
+        assert field.values("zz") == pytest.approx([-30.0] * 25)
+
+    def test_map_standing_on_the_ring_and_its_cube(self, tmp_path):
+        steps = np.linspace(-3.0, 3.0, 5)
+        field = self._field(
+            self._naphthalene(), [(x, 0.0, z) for x in steps for z in steps]
+        )
+        assert field.values("zz") == pytest.approx([-30.0] * 25)
+        path = field.write_cube("zz", path=str(tmp_path / "t.cube"))
+        assert cube_io.read_generation_settings(path)["axis_mode"] == "ring"
+
+    def test_far_end_of_a_scan_near_a_tilted_ring(self):
+        """Only the ring under the scan decides, not one beside its far end."""
+        atoms = self._hexagon((0, 0, 0)) + self._hexagon((4.0, 0, 6.0), (1, 0, 1))
+        probes = [(0.0, 0.0, z) for z in np.linspace(0.0, 6.0, 7)]
+        field = self._field(atoms, probes)
+        assert field.probes[-1]["ring"] is not field.probes[0]["ring"]
+        assert field.effective_axis_mode == "grid"
+
+    def test_stacked_perpendicular_rings(self):
+        """The line follows the normal of one ring only: each ring needs its own."""
+        atoms = self._hexagon((0, 0, 0), (0, 1, 0)) + self._hexagon((0, 0, 5.0))
+        field = self._field(atoms, [(0, 0, 0), (0, 0, 5.0)])
+        assert field.layout["kind"] == "line"
+        assert field.values("zz") == pytest.approx([-2.0, -30.0])
+
+    def test_metal_triangles_do_not_decide(self):
+        """In a sandwich complex only M-C-C triangles are found; keep the scan axis."""
+        ring = self._hexagon((0, 0, 1.6))
+        atoms = ring + self._hexagon((0, 0, -1.6)) + [("Cr", np.zeros(3))]
+        probes = [(0.0, 0.0, z) for z in np.linspace(2.6, 4.6, 5)]
+        field = self._field(atoms, probes)
+        assert field.probes[0]["ring"]["size"] == 3
+        assert field.values("zz") == pytest.approx([-30.0] * 5)
+
+    def test_a_chosen_axis_is_left_alone(self):
+        field = self._field(
+            self._naphthalene(), [(-1.21, 0, 1.0), (1.21, 0, 1.0)], axis_mode="x"
+        )
+        assert field.values("zz") == pytest.approx([-1.0, -1.0])
+        assert "Warning" not in field.summary_text()
