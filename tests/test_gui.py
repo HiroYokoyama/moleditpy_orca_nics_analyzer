@@ -422,6 +422,21 @@ class TestMoleculeLoading:
         dlg = make_dialog(volume_out)
         assert dlg is not None
 
+    def test_nothing_is_drawn_over_the_old_molecule_after_cancel(
+        self, make_dialog, single_out, fake_context, fake_plotter
+    ):
+        fake_context.show_xyz_data.return_value = None
+        dlg = make_dialog(single_out)
+        dlg.tabs.setCurrentWidget(dlg.probe_tab)
+        dlg.probe_tab.draw_spheres(force=True)
+        fake_plotter.add_mesh.assert_not_called()
+        fake_plotter.reset_camera.assert_not_called()
+        assert "not loaded" in dlg.status.text()
+        fake_context.show_xyz_data.return_value = object()
+        dlg._load_molecule(include_probes=False)
+        dlg.probe_tab.draw_spheres(force=True)
+        fake_plotter.add_mesh.assert_called()
+
 
 # ---------------------------------------------------------------------------
 # Drag-and-drop

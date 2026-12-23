@@ -123,6 +123,52 @@ class TestRings:
         rings = nm.ring_info(symbols, np.array(coords))
         assert sum(1 for r in rings if r["size"] == 6) >= 2
 
+    @staticmethod
+    def _polygon(n, radius, z=0.0):
+        angles = 2 * np.pi / n * np.arange(n)
+        return [[radius * np.cos(a), radius * np.sin(a), z] for a in angles]
+
+    @pytest.mark.parametrize("metal, height", [("Fe", 1.65), ("Li", 1.75)])
+    def test_cp_rings_of_a_metallocene(self, metal, height):
+        coords = self._polygon(5, 1.20, height) + self._polygon(5, 1.20, -height)
+        rings = nm.ring_info([metal] + ["C"] * 10, np.array([[0, 0, 0]] + coords))
+        assert [r["size"] for r in rings] == [5, 5]
+        assert all(abs(r["normal"][2]) == pytest.approx(1.0) for r in rings)
+
+    def test_chelate_rings_are_kept(self):
+        """Ni(HN-CH=CH-NH): a five-membered ring through the metal."""
+        symbols = ["Ni", "N", "C", "C", "N"]
+        rings = nm.find_rings(symbols, np.array(self._polygon(5, 1.35)))
+        assert [len(r) for r in rings] == [5]
+
+    def test_alkene_on_a_metal_stays_a_triangle(self):
+        coords = np.array([[0, 0, 0], [0.7, 2.0, 0], [-0.7, 2.0, 0]], float)
+        assert len(nm.find_rings(["Pt", "C", "C"], coords)) == 1
+
+    @pytest.mark.parametrize("seed", range(5))
+    def test_inner_ring_of_coronene_in_any_atom_order(self, seed):
+        points = {}
+        a = 1.42
+        centres = [(0.0, 0.0)] + [
+            (a * 3**0.5 * np.cos(t), a * 3**0.5 * np.sin(t))
+            for t in np.pi / 6 + np.pi / 3 * np.arange(6)
+        ]
+        for x, y in centres:
+            for t in np.pi / 3 * np.arange(6):
+                p = (round(x + a * np.cos(t), 3), round(y + a * np.sin(t), 3))
+                points.setdefault((round(p[0], 1), round(p[1], 1)), (*p, 0.0))
+        coords = np.random.default_rng(seed).permutation(list(points.values()))
+        assert len(coords) == 24
+        rings = nm.find_rings(["C"] * 24, coords)
+        assert [len(r) for r in rings] == [6] * 7
+
+    def test_s2n2_is_one_ring(self):
+        coords = np.array(
+            [[1.17, 0, 0], [0, 1.17, 0], [-1.17, 0, 0], [0, -1.17, 0]], float
+        )
+        rings = nm.find_rings(["S", "N", "S", "N"], coords)
+        assert [len(r) for r in rings] == [4]
+
     def test_acyclic_molecule_has_no_rings(self):
         symbols = ["C", "C", "C"]
         coords = np.array([[0, 0, 0], [1.5, 0, 0], [3.0, 0, 0]], float)

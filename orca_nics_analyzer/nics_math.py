@@ -116,14 +116,55 @@ def bond_list(symbols, coords, tolerance=0.45):
     return bonds
 
 
+#: Elements that never count as the metal of a pi complex.
+_NONMETALS = frozenset(
+    ("H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "As", "Se", "Br", "Te", "I")
+)
+
+
 def find_rings(symbols, coords, max_size=12):
     """Smallest rings, as tuples of atom indices.
 
-    For every bond, the shortest path between its ends with that bond removed
-    closes the smallest ring through it; deduplicating those gives the SSSR-like
-    set NICS work needs, without an RDKit molecule to hand.
+    The rings of the ligands are searched without the metals first: in ferrocene
+    iron is bonded to every Cp carbon and would close a triangle on each C-C
+    bond. Rings through a metal (chelates) are added after that, without the
+    triangles a metal forms with two neighbours of a ligand ring.
     """
-    bonds = bond_list(symbols, coords)
+    bonds = _without_diagonals(bond_list(symbols, coords), symbols, coords)
+    metals = {i for i, s in enumerate(symbols) if s not in _NONMETALS}
+    light = [b for b in bonds if not metals.intersection(b)]
+    rings = _smallest_rings(light, max_size)
+    if metals:
+        in_ligand_ring = {
+            frozenset(pair) for r in rings.values() for pair in zip(r, r[1:] + r[:1])
+        }
+        for key, ring in _smallest_rings(bonds, max_size).items():
+            ligand = key - metals
+            if len(ligand) == len(key) or (len(key) == 3 and ligand in in_ligand_ring):
+                continue
+            rings[key] = ring
+    return sorted(rings.values(), key=lambda r: (len(r), r))
+
+
+def _without_diagonals(bonds, symbols, coords):
+    """*bonds* less the long contacts across a four-membered ring (S...S in S2N2)."""
+    pos = np.asarray(coords, dtype=float)
+    adj = {}
+    for i, j in bonds:
+        adj.setdefault(i, set()).add(j)
+        adj.setdefault(j, set()).add(i)
+    kept = []
+    for i, j in bonds:
+        radii = [COVALENT_RADII.get(symbols[a], _DEFAULT_RADIUS) for a in (i, j)]
+        long = np.linalg.norm(pos[i] - pos[j]) > sum(radii) + 0.2
+        light = symbols[i] in _NONMETALS and symbols[j] in _NONMETALS
+        if not (light and long and len(adj[i] & adj[j]) >= 2):
+            kept.append((i, j))
+    return kept
+
+
+def _smallest_rings(bonds, max_size):
+    """{atom set: ring} of every smallest ring through each bond."""
     adj = {}
     for i, j in bonds:
         adj.setdefault(i, set()).add(j)
@@ -131,33 +172,28 @@ def find_rings(symbols, coords, max_size=12):
 
     rings = {}
     for i, j in bonds:
-        path = _shortest_path(adj, i, j, banned_edge=(i, j), limit=max_size - 1)
-        if path is None:
-            continue
-        ring = tuple(path)
-        key = frozenset(ring)
-        if key not in rings:
-            rings[key] = ring
-    return sorted(rings.values(), key=lambda r: (len(r), r))
+        for ring in _shortest_paths(adj, i, j, limit=max_size - 1):
+            rings.setdefault(frozenset(ring), ring)
+    return rings
 
 
-def _shortest_path(adj, start, goal, banned_edge, limit):
-    banned = frozenset(banned_edge)
-    queue = [(start, [start])]
+def _shortest_paths(adj, start, goal, limit):
+    """All equally short paths from *start* to *goal* that avoid their own bond."""
+    paths = [(start,)]
     seen = {start}
-    while queue:
-        node, path = queue.pop(0)
-        if len(path) > limit:
-            continue
-        for nxt in adj.get(node, ()):
-            if frozenset((node, nxt)) == banned:
-                continue
-            if nxt == goal:
-                return path + [goal]
-            if nxt not in seen:
-                seen.add(nxt)
-                queue.append((nxt, path + [nxt]))
-    return None
+    for _ in range(limit):
+        longer = [
+            path + (nxt,)
+            for path in paths
+            for nxt in sorted(adj[path[-1]])
+            if nxt not in seen and not (len(path) == 1 and nxt == goal)
+        ]
+        found = [path for path in longer if path[-1] == goal]
+        if found or not longer:
+            return found
+        paths = longer
+        seen.update(path[-1] for path in paths)
+    return []
 
 
 def ring_centroid(positions):

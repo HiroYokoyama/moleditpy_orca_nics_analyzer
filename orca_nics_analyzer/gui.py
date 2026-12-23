@@ -138,6 +138,8 @@ class NicsAnalyzerDialog(QDialog):
         self.icss_tab = None
         self.summary = None
         self._loading_structure = False
+        # False while the host shows another molecule than the loaded file.
+        self._structure_shown = False
         self._cleaned_up = False
 
         self.setWindowTitle("ORCA NICS Analyzer")
@@ -399,7 +401,13 @@ class NicsAnalyzerDialog(QDialog):
         self.status.setText(self._layout_hint())
 
         # Load the molecule into the host's 3D viewer.
+        self._structure_shown = False
         self._load_molecule(include_probes=self._probe_chk.isChecked())
+        if not self._structure_shown:
+            self.status.setText(
+                "The structure was not loaded into the 3D view, so nothing is drawn "
+                "there. Open the file again to load it."
+            )
 
         # Render initial 3D surface or 2D map after molecule is in the viewer
         if self.field and self.field.is_gridded:
@@ -478,7 +486,9 @@ class NicsAnalyzerDialog(QDialog):
         name = os.path.basename(self.field.filename or "NICS molecule")
         try:
             self._loading_structure = True
-            self.context.show_xyz_data(xyz, source_name=name)
+            if self.context.show_xyz_data(xyz, source_name=name) is None:
+                return  # cancelled: the host keeps the molecule it had
+            self._structure_shown = True
             plotter = self._plotter()
             if plotter is not None:
                 plotter.reset_camera()
@@ -641,6 +651,9 @@ class NicsAnalyzerDialog(QDialog):
     # -- host access ---------------------------------------------------------
 
     def _plotter(self):
+        """The host's 3D view, or None while it shows another molecule."""
+        if not self._structure_shown:
+            return None
         mw = self.context.get_main_window()
         return getattr(mw, "plotter", None)
 

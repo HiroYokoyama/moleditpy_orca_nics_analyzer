@@ -128,6 +128,6 @@ def fake_context(qapp, fake_plotter):
     context = MagicMock()
     context.get_main_window.return_value = main_window
     context.get_window.return_value = None
-    context.show_xyz_data.return_value = None  # realistic: may return a mol or None
+    context.show_xyz_data.return_value = MagicMock(name="mol")  # None: cancelled
     context._main_window = main_window  # keep it alive for the test's duration
     return context
