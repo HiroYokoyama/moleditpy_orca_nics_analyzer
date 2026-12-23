@@ -8,6 +8,13 @@ Bugs that produced wrong results without any visible error are marked
 of them looked plausible on screen, so files and figures made with an affected
 version are worth checking.
 
+## 0.8.5 — 2026-12-24
+
+- **Wrong results, 0.8.4 and earlier: the ring of a metal pi-complex was not found.** In ferrocene, half-sandwich complexes and lithium cyclopentadienyl only triangles of the metal and two ligand atoms were listed, so ring size, height and offset were wrong, and "Nearest ring normal" projected NICS_zz on the normal of such a triangle. The rings of the ligands are now searched without the metals. In fused ring systems all equally small rings are found, whatever the order of the atoms, and S2N2 is one ring of four. Open such outputs again if you used the ring normal or the height; the ORCA calculation does not need to be repeated.
+- **Wrong results, 0.8.4 and earlier: a scan through two stacked rings had a folded x axis.** Each point was plotted at the height above its own nearest ring, so the points of both rings were mixed in the 1D plot, in the scan CSV and in the extremum. The height above one ring, the one closest to the scan, is now used for the whole scan. Affected are scans through cyclophanes, stacked dimers and sandwich complexes.
+- The summary warns when the grid normal is tilted by more than 14 degrees against the ring normal, because NICS_zz then contains an in-plane part.
+- When loading is cancelled at the question about unsaved changes, the spheres and surfaces of the new file are no longer drawn over the old molecule.
+
 ## 0.8.4 — 2026-12-23
 
 - **Wrong results, 0.8.3 and earlier: with the default axis "Grid normal", NICS_zz could be projected on a direction inside the ring plane.** The axis of the probe layout was used without comparing it with the ring normal. Affected are outputs whose probes form a line or a plane that does not follow the ring: one probe per ring on a molecule with two rings or a linear acene (naphthalene, indole, biphenyl), NICS(0) and NICS(1) probes on both rings, a scan parallel to the ring plane, and a 2D map standing on the ring or tilted against it by more than about 26 degrees. The table, the "Character" column, the CSV files, the plots and the cubes showed the in-plane component as NICS_zz. Such probes now use the normal of the ring nearest to each probe, and the summary says so. NICS(iso), scans along the ring normal, maps parallel to the ring and 3D grids are unchanged. To check old results, open the output again; the ORCA calculation does not need to be repeated.

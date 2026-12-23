@@ -731,14 +731,37 @@ class TestGridAxisAgainstTheRings:
         assert field.layout["kind"] == "line"
         assert field.values("zz") == pytest.approx([-2.0, -30.0])
 
-    def test_metal_triangles_do_not_decide(self):
-        """In a sandwich complex only M-C-C triangles are found; keep the scan axis."""
+    def test_scan_over_a_sandwich_complex(self):
+        """The arene rings count, not the triangles of the metal with two carbons."""
         ring = self._hexagon((0, 0, 1.6))
         atoms = ring + self._hexagon((0, 0, -1.6)) + [("Cr", np.zeros(3))]
         probes = [(0.0, 0.0, z) for z in np.linspace(2.6, 4.6, 5)]
         field = self._field(atoms, probes)
-        assert field.probes[0]["ring"]["size"] == 3
+        assert field.probes[0]["ring"]["size"] == 6
+        assert field.line_data()["distance"] == pytest.approx(np.linspace(1, 3, 5))
         assert field.values("zz") == pytest.approx([-30.0] * 5)
+
+    @pytest.mark.parametrize("order", [1, -1])
+    def test_scan_through_two_stacked_rings_is_not_folded(self, order):
+        atoms = self._hexagon((0, 0, 0)) + self._hexagon((0, 0, 3.1))
+        heights = np.linspace(-1.0, 5.0, 13)[::order]
+        field = self._field(atoms, [(0.0, 0.0, z) for z in heights])
+        data = field.line_data()
+        assert data["distance"] == pytest.approx(np.linspace(-1.0, 5.0, 13))
+        assert "plane of ring R1" in data["label"]
+        assert [field.probes[i]["xyz"][2] for i in data["order"]] == sorted(heights)
+
+    def test_tilted_box_warns(self):
+        steps = np.linspace(-2.0, 2.0, 3)
+        box = [(x, y, z) for x in steps for y in steps for z in steps]
+        tilt = np.radians(40.0)
+        ring = self._hexagon((0, 0, 0), (np.sin(tilt), 0.0, np.cos(tilt)))
+        text = self._field(ring, box).summary_text()
+        assert "tilted by 40 degrees" in text
+        assert "tilted" not in self._field(ring, box, axis_mode="ring").summary_text()
+        assert (
+            "Warning" not in self._field(self._hexagon((0, 0, 0)), box).summary_text()
+        )
 
     def test_a_chosen_axis_is_left_alone(self):
         field = self._field(

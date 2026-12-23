@@ -24,6 +24,9 @@ COMPONENTS = ("iso", "zz")
 #: abs(cos) from which a direction counts as running along a ring normal.
 ALONG_NORMAL = 0.9
 
+#: abs(cos) below which a tilted grid axis is worth a warning (about 14 degrees).
+TILT_WARNING = 0.97
+
 #: In-plane offset in Angstrom up to which a probe counts as over a ring centre.
 ON_RING_AXIS = 0.5
 
@@ -45,6 +48,7 @@ class NicsField:
         self.custom_axis = custom_axis
         self._override_stack_axis = None
         self._grid_axis_follows_rings = True
+        self._grid_axis_tilt = None
 
         data = parser.data
         self.warnings = list(data.get("warnings", []))
@@ -166,10 +170,15 @@ class NicsField:
         picks its axis by the ring normal.
         """
         axis = self.grid_normal
-        if axis is None or self.layout["kind"] not in ("line", "plane"):
-            return True
         found = [n for n in nearest if n[0] is not None]
-        if not found or any(self._is_metal_triangle(n[0]) for n in found):
+        if axis is None or not found:
+            return True
+        if any(self._is_metal_triangle(n[0]) for n in found):
+            return True
+        best = max(abs(float(axis @ n[0]["normal"])) for n in found)
+        if best < TILT_WARNING:
+            self._grid_axis_tilt = float(np.degrees(np.arccos(best)))
+        if self.layout["kind"] not in ("line", "plane"):
             return True
         if self.layout["kind"] == "line":
             # Judge a line by the rings it passes over: the far end of a scan can
@@ -452,12 +461,24 @@ class NicsField:
         """True when the probes lie on a line — the classic NICS scan."""
         return self.layout["kind"] == "line"
 
+    def _scan_ring(self):
+        """The ring closest to any probe of the scan, or None without rings."""
+        if not self.rings:
+            return None
+
+        def closest(ring):
+            gaps = np.linalg.norm(self.probe_coords - ring["centroid"], axis=1)
+            return round(float(gaps.min()), 3)
+
+        return min(self.rings, key=closest)
+
     def line_data(self, component=None):
         """A NICS scan as ordered (distance, value) pairs.
 
-        The abscissa is the signed height above the nearest ring plane when a
-        ring is available — that is what a NICS scan is read against — and
-        otherwise the arc length along the probe line from its first point.
+        The abscissa is the signed height above one ring plane, the ring closest
+        to the scan, when a ring is available — that is what a NICS scan is read
+        against — and otherwise the arc length along the probe line from its
+        first point.
         """
         if self.layout["kind"] not in ("line", "single"):
             raise ValueError("probe layout is not a line")
@@ -466,19 +487,22 @@ class NicsField:
         origin = self.layout["origin"]
         along = (self.probe_coords - origin) @ axis
 
-        heights = [p["height"] for p in self.probes]
-        use_height = bool(self.rings) and all(h is not None for h in heights)
-        if use_height and self.layout["kind"] == "line":
-            # Height is only an abscissa when the scan runs along the ring
-            # normal. A scan parallel to the ring plane (an XY-scan) has the
-            # same height at every probe and would collapse onto one x value.
-            normal = self.mean_ring_normal
-            use_height = normal is not None and (
-                abs(float(axis @ normal)) >= ALONG_NORMAL
-            )
-        if use_height:
-            distance = np.array(heights, dtype=float)
+        # One ring for the whole scan: between two stacked rings the nearest one
+        # changes, and heights above different rings would fold the scan.
+        ring = self._scan_ring()
+        # Height is only an abscissa when the scan runs along the ring normal. A
+        # scan parallel to the ring plane (an XY-scan) has the same height at
+        # every probe and would collapse onto one x value.
+        if ring is not None and (
+            self.layout["kind"] == "single"
+            or abs(float(axis @ ring["normal"])) >= ALONG_NORMAL
+        ):
+            distance = (self.probe_coords - ring["centroid"]) @ ring["normal"]
             label = "height above the ring plane / A"
+            if len({p["ring_id"] for p in self.probes}) > 1:
+                label = (
+                    f"height above the plane of ring R{self.rings.index(ring) + 1} / A"
+                )
             # A scan running "downwards" would otherwise plot back to front.
             if len(along) > 1 and np.corrcoef(along, distance)[0, 1] < 0:
                 axis = -axis
@@ -736,6 +760,12 @@ class NicsField:
                 "Warning: the axis of the probe layout does not follow the ring "
                 "normal, so NICS_zz uses the normal of the ring nearest to each "
                 "probe. Choose a manual vector for another direction."
+            )
+        elif self.has_tensors and self.axis_mode == "grid" and self._grid_axis_tilt:
+            lines.append(
+                f"Warning: the grid normal is tilted by {self._grid_axis_tilt:.0f} "
+                "degrees against the ring normal, so NICS_zz contains an in-plane "
+                "part. Choose the nearest ring's normal for the usual NICS_zz."
             )
         for w in self.warnings:
             lines.append(f"Warning: {w}")
